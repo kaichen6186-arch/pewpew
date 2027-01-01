@@ -52,6 +52,13 @@ class Game extends Emitter {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.autoClear = false;
+    // Diagnostics for bug reports: which GPU/driver path the browser actually gave us
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      console.info('[render] GPU:', dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        '| float RT:', !!this.renderer.extensions.has('EXT_color_buffer_float'));
+    } catch { /* diagnostics only */ }
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(111, window.innerWidth / window.innerHeight, 0.05, 180);
@@ -529,6 +536,9 @@ class Game extends Emitter {
     const sunVec = this.world.sun.position.clone().sub(this.camera.position);
     const sunFacing = sunVec.clone().normalize().dot(camFwd);
     const sunNDC = this.world.sun.position.clone().project(this.camera);
+    if (this.bodycam.consumeSafeModeEvent()) {
+      this.hud.banner('SAFE GRAPHICS', 'AUTO-FALLBACK ENGAGED', 4);
+    }
     this.bodycam.resolve(rawDt, {
       damage: this.player.damageFlash,
       lowHealth: this.player.dead ? 1 : clamp(1 - this.player.hp / 35, 0, 1),

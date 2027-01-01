@@ -183,5 +183,17 @@ modes.start('night');
 assert(world.night === true && player.flashlightOn === true, 'night raid blackout + flashlight');
 console.log('  ✓ gun game ladder & night raid');
 
+// Bodycam meter health: a broken GPU readback must be detected, a normal frame must not
+const { meterLooksBroken } = await import('../src/render/bodycam.js');
+const flatWhite = new Uint8Array(32 * 18 * 4).fill(255);
+const flatBlack = new Uint8Array(32 * 18 * 4).fill(0);
+const normal = new Uint8Array(32 * 18 * 4);
+for (let i = 0; i < normal.length; i += 4) { normal[i] = 90 + (i % 37); normal[i + 1] = normal[i]; normal[i + 2] = normal[i]; normal[i + 3] = 255; }
+assert(meterLooksBroken(flatWhite, 1.0) === true, 'saturated readback flagged');
+assert(meterLooksBroken(flatBlack, 1.0) === true, 'zero readback flagged');
+assert(meterLooksBroken(normal, 1.0) === false, 'normal meter not flagged');
+assert(meterLooksBroken(normal, 0.02) === true, 'exposure pinned at floor flagged');
+console.log('  ✓ bodycam meter health check');
+
 console.log(failures ? `  ✗ ${failures} FAILURE(S)` : '  ✓ ALL SIMULATIONS PASSED');
 process.exit(failures ? 1 : 0);
