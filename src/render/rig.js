@@ -86,7 +86,10 @@ export class BodycamRig {
       this.stride += moved / stepLen;
       const whole = Math.floor(this.stride);
       if (whole > Math.floor(this.phase / Math.PI)) {
-        this.kick.v -= (player.sprinting ? 1.5 : 0.75) * Math.min(1, speed / 1.2) * mot;
+        // Heavier footfall impact for bodycam realism
+        this.kick.v -= (player.sprinting ? 1.8 : 0.9) * Math.min(1, speed / 1.2) * mot;
+        // Lateral sway impulse on each footstep
+        this.kick.x += (Math.random() > 0.5 ? 0.004 : -0.004) * Math.min(1, speed / 1.5) * mot;
         if (this.onFootstep) this.onFootstep(player.sprinting);
       }
       this.phase = this.stride * Math.PI;
@@ -103,8 +106,10 @@ export class BodycamRig {
     this.roll = damp(this.roll, targetRoll, 12, dt);
     const breathe = Math.sin(1.6 * this.breatheT) * 0.004 * mot;
     // Subtle handheld micro-tremor — a bodycam never sits perfectly still
-    const tremor = (Math.sin(this.shakeT * 11.3) * 0.5 + Math.sin(this.shakeT * 18.7) * 0.3) * 0.0014 * mot;
-    const tremorY = Math.cos(this.shakeT * 14.1) * 0.0011 * mot;
+    // More pronounced tremor at edges of movement, simulating real wearable camera
+    const tremor = (Math.sin(this.shakeT * 11.3) * 0.5 + Math.sin(this.shakeT * 18.7) * 0.3 +
+      Math.sin(this.shakeT * 27.1) * 0.15) * 0.0018 * mot;
+    const tremorY = Math.cos(this.shakeT * 14.1) * 0.0014 * mot;
 
     // Lean
     this.lean = damp(this.lean, player.lean * 0.34 * mot, 10, dt);

@@ -400,15 +400,25 @@ export class World {
         void main(){
           vec3 d=normalize(vP);
           float h=clamp(d.y*0.5+0.5,0.0,1.0);
-          // Late-afternoon overcast: warm low horizon, cool blue zenith, visible solar disc
-          vec3 horizon = vec3(0.88, 0.72, 0.56);
-          vec3 zenith  = vec3(0.16, 0.34, 0.68);
-          vec3 day = mix(horizon, zenith, smoothstep(0.42, 0.92, h));
-          day += vec3(0.45, 0.38, 0.30) * pow(1.0 - abs(h - 0.5) * 2.0, 3.0);
+          // Moody overcast: gray-blue base with warm horizon glow and diffused sun
+          vec3 horizon = vec3(0.72, 0.62, 0.52);
+          vec3 zenith  = vec3(0.28, 0.38, 0.55);
+          vec3 day = mix(horizon, zenith, smoothstep(0.38, 0.88, h));
+          // Overcast cloud layer simulation — darker patches
+          float cloudNoise = sin(d.x * 8.0 + d.z * 5.0) * 0.5 + 0.5;
+          cloudNoise *= sin(d.x * 3.0 - d.z * 7.0) * 0.5 + 0.5;
+          day -= vec3(0.08) * cloudNoise * smoothstep(0.5, 0.8, h);
+          // Warm low-horizon glow
+          day += vec3(0.35, 0.28, 0.20) * pow(1.0 - abs(h - 0.45) * 2.0, 3.5);
+          // Diffused sun (overcast, so soft)
           float sd = max(dot(d, uSunDir), 0.0);
-          day += vec3(1.8, 1.35, 0.85) * pow(sd, 96.0) * 1.5;
-          day += vec3(0.9, 0.68, 0.42) * pow(sd, 12.0) * 0.35;
-          vec3 night = mix(vec3(0.022, 0.028, 0.040), vec3(0.016, 0.024, 0.042), h);
+          day += vec3(1.2, 0.95, 0.65) * pow(sd, 48.0) * 0.8;
+          day += vec3(0.7, 0.55, 0.35) * pow(sd, 8.0) * 0.25;
+          // Night sky
+          vec3 night = mix(vec3(0.018, 0.022, 0.038), vec3(0.012, 0.018, 0.035), h);
+          // Night stars (subtle)
+          float star = step(0.998, fract(sin(dot(floor(d.xz * 200.0), vec2(12.9898, 78.233))) * 43758.5453));
+          night += star * 0.15 * step(0.6, h);
           gl_FragColor=vec4(mix(day,night,uNight),1.0);
         }`,
     });
@@ -456,8 +466,10 @@ export class World {
       this.group.add(bl);
       this.bounceLights.push(bl);
     }
-    this.scene.fog = new THREE.FogExp2(0x96a3ac, 0.0038);
+    // Atmospheric fog for industrial depth
+    this.scene.fog = new THREE.FogExp2(0x96a3ac, 0.004);
     this.buildDust();
+    this.buildRain();
   }
 
   buildDust() {
@@ -517,7 +529,7 @@ export class World {
     this.sun.intensity = v ? 0.24 : 6.1;
     this.sun.color.setHex(v ? 0x8fa8d0 : 0xffc888);
     this.hemi.intensity = v ? 0.16 : 0.44;
-    this.scene.fog.color.setHex(v ? 0x1d2938 : 0x8fa3ba);
+    this.scene.fog.color.setHex(v ? 0x1a2530 : 0x8a9baa);
     this.scene.fog.density = v ? 0.008 : 0.0024;
     for (const f of this.flickers) f.light.intensity = v ? f.base * (f.nightBoost ? 0.95 : 0.4) : f.base;
     for (const l of this.lights) if (!this.flickers.some((f) => f.light === l)) l.intensity = v ? 3.5 : 8.5;
@@ -574,6 +586,117 @@ export class World {
     return tex;
   }
 
+  buildRain() {
+    const N = 3000;
+    const pos = new Float32Array(N * 3);
+    const vel = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 80;
+      pos[i * 3 + 1] = Math.random() * 20;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * 80;
+      vel[i * 3] = (Math.random() - 0.5) * 0.3;
+      vel[i * 3 + 1] = -(12 + Math.random() * 6);
+      vel[i * 3 + 2] = (Math.random() - 0.5) * 0.3;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aVel', new THREE.BufferAttribute(vel, 3));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.NormalBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uCamPos: { value: new THREE.Vector3() },
+        uIntensity: { value: 1.0 },
+      },
+      vertexShader: `
+        attribute vec3 aVel;
+        uniform float uTime;
+        uniform vec3 uCamPos;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          // Wrap around camera so rain always visible
+          float range = 40.0;
+          p.x = mod(p.x - uCamPos.x + range, range * 2.0) - range + uCamPos.x;
+          p.z = mod(p.z - uCamPos.z + range, range * 2.0) - range + uCamPos.z;
+          p.y = mod(p.y + uTime * aVel.y, 20.0);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = -mv.z;
+          vAlpha = smoothstep(35.0, 5.0, dist) * 0.45;
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(3.5 / max(dist * 0.08, 0.1), 1.0, 4.0);
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        uniform float uIntensity;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          if (d > 0.5) discard;
+          // Elongated rain streaks
+          float streak = smoothstep(0.5, 0.0, abs(gl_PointCoord.x - 0.5) * 3.0) * smoothstep(0.5, 0.1, d);
+          float a = streak * vAlpha * uIntensity;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(0.72, 0.78, 0.85, a);
+        }
+      `,
+    });
+    this.rain = new THREE.Points(geo, mat);
+    this.rain.frustumCulled = false;
+    this.group.add(this.rain);
+
+    // Rain splash particles on ground plane
+    const splashN = 600;
+    const splashPos = new Float32Array(splashN * 3);
+    const splashSeed = new Float32Array(splashN);
+    for (let i = 0; i < splashN; i++) {
+      splashPos[i * 3] = (Math.random() - 0.5) * 60;
+      splashPos[i * 3 + 1] = 0.02;
+      splashPos[i * 3 + 2] = (Math.random() - 0.5) * 60;
+      splashSeed[i] = Math.random();
+    }
+    const splashGeo = new THREE.BufferGeometry();
+    splashGeo.setAttribute('position', new THREE.BufferAttribute(splashPos, 3));
+    splashGeo.setAttribute('aSeed', new THREE.BufferAttribute(splashSeed, 1));
+    const splashMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() } },
+      vertexShader: `
+        attribute float aSeed;
+        uniform float uTime;
+        uniform vec3 uCamPos;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          float range = 30.0;
+          p.x = mod(p.x - uCamPos.x + range, range * 2.0) - range + uCamPos.x;
+          p.z = mod(p.z - uCamPos.z + range, range * 2.0) - range + uCamPos.z;
+          // Cyclic splash animation per particle
+          float t = fract(uTime * 3.0 + aSeed * 10.0);
+          vAlpha = (1.0 - t) * 0.35;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = -mv.z;
+          vAlpha *= smoothstep(30.0, 3.0, dist);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(6.0 * (1.0 - t * 0.5) / max(dist * 0.06, 0.1), 1.0, 5.0);
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          float ring = smoothstep(0.2, 0.35, d) * (1.0 - smoothstep(0.35, 0.5, d));
+          float a = ring * vAlpha;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(0.8, 0.85, 0.9, a);
+        }
+      `,
+    });
+    this.rainSplashes = new THREE.Points(splashGeo, splashMat);
+    this.rainSplashes.frustumCulled = false;
+    this.group.add(this.rainSplashes);
+  }
+
   update(dt, camera, time) {
     // Flickering fluorescents
     for (const f of this.flickers) {
@@ -591,6 +714,17 @@ export class World {
       this.dust.visible = this.settings.get('dust');
       this.dust.position.set(camera.position.x, camera.position.y - 1.0, camera.position.z);
       this.dust.material.uniforms.uTime.value = time;
+    }
+    // Rain system
+    if (this.rain) {
+      this.rain.material.uniforms.uTime.value = time;
+      this.rain.material.uniforms.uCamPos.value.copy(camera.position);
+      this.rainSplashes.material.uniforms.uTime.value = time;
+      this.rainSplashes.material.uniforms.uCamPos.value.copy(camera.position);
+    }
+    // Steam particles
+    if (this.steam) {
+      this.steam.material.uniforms.uTime.value = time;
     }
   }
 
@@ -782,8 +916,12 @@ export class World {
     this.barrel(-10, -10, false);
     this.rubble(0, 11, 2.4, 41);
     this.rubble(-11, 2, 1.8, 42);
-    // Wet puddles (visual only)
-    for (const [x, z, r] of [[-4, 7, 1.3], [5, -4, 1.1], [1, -11, 1.6]]) {
+    // Wet puddles (visual only) — more and larger for rain atmosphere
+    for (const [x, z, r] of [
+      [-4, 7, 1.5], [5, -4, 1.3], [1, -11, 1.8], [-8, 3, 1.2],
+      [7, 8, 1.0], [-3, -8, 1.4], [10, -2, 0.9], [-10, 6, 1.1],
+      [22, -3, 1.6], [-22, 5, 1.3], [26, 8, 1.1], [-27, -7, 1.4],
+    ]) {
       const p = new THREE.Mesh(new THREE.CircleGeometry(r, 16), M.wet);
       p.rotation.x = -Math.PI / 2; p.position.set(x, 0.015, z);
       this.group.add(p);
@@ -807,6 +945,79 @@ export class World {
     P.spawnPoints = this.spawn;
     this.buildSkyAndLighting();
     this.buildColorAccents();
+    this.buildSteamVents();
+  }
+
+  /** Add atmospheric steam vents for bodycam mood */
+  buildSteamVents() {
+    this.steamVents = [];
+    const ventPositions = [[-5, -10], [8, 5], [-15, 12], [20, -6], [26, 10], [-25, -5]];
+    for (const [x, z] of ventPositions) {
+      // Steam grate visual
+      const grate = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.6, 0.6),
+        new THREE.MeshStandardMaterial({ color: 0x2a2e30, roughness: 0.7, metalness: 0.8 })
+      );
+      grate.rotation.x = -Math.PI / 2;
+      grate.position.set(x, 0.02, z);
+      this.group.add(grate);
+      // Steam particle emitter reference
+      this.steamVents.push({ x, y: 0.1, z, intensity: 0.6 + Math.random() * 0.4 });
+    }
+    // Create steam particle system
+    this.buildSteamParticles();
+  }
+
+  buildSteamParticles() {
+    const N = 300;
+    const pos = new Float32Array(N * 3);
+    const seed = new Float32Array(N);
+    const ventIdx = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      seed[i] = Math.random();
+      ventIdx[i] = Math.floor(Math.random() * Math.max(1, this.steamVents.length));
+      const v = this.steamVents[Math.floor(ventIdx[i])] || { x: 0, z: 0 };
+      pos[i * 3] = v.x + (Math.random() - 0.5) * 0.3;
+      pos[i * 3 + 1] = Math.random() * 2.5;
+      pos[i * 3 + 2] = v.z + (Math.random() - 0.5) * 0.3;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        attribute float aSeed;
+        uniform float uTime;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          float t = fract(uTime * 0.25 + aSeed * 5.0);
+          p.y = t * 3.0;
+          p.x += sin(uTime * 0.8 + aSeed * 20.0) * 0.3 * t;
+          p.z += cos(uTime * 0.6 + aSeed * 15.0) * 0.25 * t;
+          vAlpha = (1.0 - t) * 0.15 * (1.0 - t * 0.5);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = -mv.z;
+          vAlpha *= smoothstep(40.0, 4.0, dist);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(24.0 * (0.5 + t) / max(dist * 0.1, 0.1), 1.0, 18.0);
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          float a = (1.0 - smoothstep(0.15, 0.5, d)) * vAlpha;
+          if (a < 0.005) discard;
+          gl_FragColor = vec4(0.85, 0.88, 0.92, a);
+        }
+      `,
+    });
+    this.steam = new THREE.Points(geo, mat);
+    this.steam.frustumCulled = false;
+    this.group.add(this.steam);
   }
 
   /** Painted markings, tactical props and warm/colored practical lighting */

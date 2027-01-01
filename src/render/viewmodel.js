@@ -84,7 +84,7 @@ export class Viewmodel {
     this.flashLight.position.set(0, 0, -0.8);
     this.pivot.add(this.flashLight);
     this.flashMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(8, 5.5, 2.2), transparent: true, blending: THREE.AdditiveBlending,
+      color: new THREE.Color(10, 6.5, 2.8), transparent: true, blending: THREE.AdditiveBlending,
       depthWrite: false, side: THREE.DoubleSide,
     });
     this.flashMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.22), this.flashMat);
@@ -255,7 +255,7 @@ export class Viewmodel {
       this.flashMesh.rotation.z = rand(0, Math.PI);
       this.flashMesh.position.copy(this.muzzleLocal);
       this.flashLight.position.copy(this.muzzleLocal).add(new THREE.Vector3(0, 0, -0.08));
-      this.flashLight.intensity = 22 * flashScale * s.muzzleScale;
+      this.flashLight.intensity = 30 * flashScale * s.muzzleScale;
     }
   }
   getMuzzleWorld() {
@@ -277,9 +277,9 @@ export class Viewmodel {
     this.firePitch = damp(this.firePitch, 0, 11, dt);
     this.fireYaw = damp(this.fireYaw, 0, 10, dt);
 
-    // Look/movement sway
-    this.swayX = damp(this.swayX, clamp(-state.lookDX * 0.00035, -0.045, 0.045), 12, dt);
-    this.swayY = damp(this.swayY, clamp(-state.lookDY * 0.00028, -0.035, 0.035), 12, dt);
+    // Look/movement sway — more realistic inertial lag for bodycam feel
+    this.swayX = damp(this.swayX, clamp(-state.lookDX * 0.00042, -0.052, 0.052), 10, dt);
+    this.swayY = damp(this.swayY, clamp(-state.lookDY * 0.00034, -0.042, 0.042), 10, dt);
     this.bobT += dt * (state.speed > 0.4 ? (state.sprinting ? 11 : 7.5) : 0);
     const bobScale = clamp(state.speed / 4, 0, 1) * (1 - this.ads * 0.75);
     const bobX = Math.sin(this.bobT) * 0.009 * bobScale;

@@ -317,5 +317,24 @@ export class AudioEngine {
     osc.connect(hg); hg.connect(this.bus.ambience);
     osc.start();
     this.ambienceNodes.push(src, osc);
+    // Rain ambience — high-frequency filtered noise that sounds like rain on surfaces
+    const rainSrc = c.createBufferSource();
+    rainSrc.buffer = this.noiseBuf; rainSrc.loop = true;
+    const rainBp = c.createBiquadFilter();
+    rainBp.type = 'bandpass'; rainBp.frequency.value = 4800; rainBp.Q.value = 0.6;
+    const rainHp = c.createBiquadFilter();
+    rainHp.type = 'highpass'; rainHp.frequency.value = 1200;
+    const rainG = c.createGain(); rainG.gain.value = 0.065;
+    rainSrc.connect(rainBp); rainBp.connect(rainHp); rainHp.connect(rainG); rainG.connect(this.bus.ambience);
+    rainSrc.start();
+    // Secondary rain layer — lower frequency "drumming" on metal
+    const rain2 = c.createBufferSource();
+    rain2.buffer = this.noiseBuf; rain2.loop = true;
+    const r2lp = c.createBiquadFilter();
+    r2lp.type = 'lowpass'; r2lp.frequency.value = 900;
+    const r2g = c.createGain(); r2g.gain.value = 0.025;
+    rain2.connect(r2lp); r2lp.connect(r2g); r2g.connect(this.bus.ambience);
+    rain2.start();
+    this.ambienceNodes.push(rainSrc, rain2);
   }
 }
