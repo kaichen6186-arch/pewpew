@@ -1,6 +1,6 @@
 import { clamp, rand, pick } from './utils.js';
 
-const AUDIO_ROOT = '/assets/audio';
+const AUDIO_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/audio`;
 
 /** WebAudio spatial/tactical sound engine with synthesized foley */
 export class AudioEngine {

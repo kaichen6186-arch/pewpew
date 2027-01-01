@@ -5,7 +5,7 @@ import { WEAPONS, resolveWeaponStats } from './weapons.js';
 import { loadWeaponModel } from '../render/viewmodel.js';
 
 const gltfLoader = new GLTFLoader();
-const CHAR_ROOT = '/assets/characters';
+const CHAR_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/characters`;
 const charCache = new Map();
 
 export function loadCharacter(file = 'Male_LongSleeve') {
