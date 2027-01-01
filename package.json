@@ -1,0 +1,22 @@
+{
+  "name": "pewpew-bodycam",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Photorealistic tactical bodycam FPS \u2014 Three.js, open assets, no engine",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "check": "node tools/check.mjs",
+    "sim": "node tools/sim.mjs",
+    "qa": "npm run check && npm run sim && npm run smoke && npm run build",
+    "smoke": "node tools/boot_smoke.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "vite": "^7.3.1"
+  }
+}

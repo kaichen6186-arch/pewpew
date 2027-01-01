@@ -1,0 +1,508 @@
+import * as THREE from 'three';
+
+const VERT = /* glsl */`
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+
+// Accumulate one sub-frame shutter exposure (or overwrite on first exposure)
+const ACCUM_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tScene;
+uniform float uWeight;
+varying vec2 vUv;
+void main() { gl_FragColor = vec4(texture2D(tScene, vUv).rgb * uWeight, 1.0); }
+`;
+
+// Equidistant fisheye + lateral chromatic aberration + radial smear
+const LENS_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tSrc;
+uniform float uFisheye;   // 0 = rectilinear, 1 = full bodycam fisheye
+uniform float uChroma;    // 0..1
+uniform float uZoom;      // optical zoom (ADS optics)
+uniform vec2 uAspect;     // normalized radial aspect
+uniform float uSkew;      // CMOS rolling-shutter skew
+varying vec2 vUv;
+
+const float HALF_FOV_TAN = 2.60509; // tan(69 deg)
+const float FISH_ANGLE = 1.08210;   // 62 deg in radians
+
+vec2 project(vec2 q) {
+  float r = length(q * uAspect);
+  if (r < 1e-4) return vec2(0.5);
+  // Rectilinear identity vs equidistant fisheye
+  float thetaRect = atan(r * HALF_FOV_TAN);
+  float thetaFish = r * FISH_ANGLE;
+  float theta = min(mix(thetaRect, thetaFish, uFisheye), 1.50);
+  float scale = mix(1.0, tan(theta) / (HALF_FOV_TAN * r), uFisheye);
+  return q * scale * 0.5 + 0.5;
+}
+
+void main() {
+  vec2 q = (vUv * 2.0 - 1.0) / max(uZoom, 0.5);
+  q.x += q.y * uSkew;
+  float r = length(q * uAspect);
+  float r2 = r * r;
+  float chroma = 0.012 * r2 * uChroma;
+  float blur = 0.014 * pow(r, 4.0) * (0.35 + 0.65 * uFisheye);
+
+  vec2 uvG = project(q);
+  vec2 uvR = project(q * (1.0 + chroma));
+  vec2 uvB = project(q * (1.0 - chroma));
+  vec2 dir = normalize(q + vec2(1e-5));
+  vec2 stepUv = (dir * uAspect) * blur * 0.5;
+
+  vec3 sum = vec3(0.0);
+  float wsum = 0.0;
+  for (int i = -3; i <= 3; i++) {
+    float fi = float(i) / 3.0;
+    float w = 1.0 - abs(fi) * 0.55;
+    vec2 o = stepUv * fi;
+    sum.r += texture2D(tSrc, clamp(uvR + o, 0.001, 0.999)).r * w;
+    sum.g += texture2D(tSrc, clamp(uvG + o, 0.001, 0.999)).g * w;
+    sum.b += texture2D(tSrc, clamp(uvB + o, 0.001, 0.999)).b * w;
+    wsum += w;
+  }
+  gl_FragColor = vec4(sum / wsum, 1.0);
+}
+`;
+
+// First bloom downsample: only what the sensor could not hold
+const BLOOM_DOWN0_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tSrc;
+uniform float uKnee;
+uniform vec2 uTexel;
+varying vec2 vUv;
+vec3 tap(vec2 o) { return texture2D(tSrc, clamp(vUv + o * uTexel, 0.001, 0.999)).rgb; }
+void main() {
+  vec3 c = (tap(vec2(-0.5,-0.5)) + tap(vec2(0.5,-0.5)) + tap(vec2(-0.5,0.5)) + tap(vec2(0.5,0.5))) * 0.25;
+  float l = max(max(c.r, c.g), c.b);
+  float keep = smoothstep(uKnee * 0.6, uKnee * 2.5, l);
+  gl_FragColor = vec4(c * keep, 1.0);
+}
+`;
+
+const BLOOM_DOWN_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tSrc;
+uniform vec2 uTexel;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tSrc, clamp(vUv + uTexel * vec2(-0.5,-0.5), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(0.5,-0.5), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(-0.5,0.5), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(0.5,0.5), 0.001, 0.999)).rgb;
+  gl_FragColor = vec4(c * 0.25, 1.0);
+}
+`;
+
+const BLOOM_UP_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tSrc;
+uniform vec2 uTexel;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tSrc, clamp(vUv, 0.001, 0.999)).rgb * 4.0;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(-1.0, 0.0), 0.001, 0.999)).rgb * 2.0;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2( 1.0, 0.0), 0.001, 0.999)).rgb * 2.0;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2( 0.0,-1.0), 0.001, 0.999)).rgb * 2.0;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2( 0.0, 1.0), 0.001, 0.999)).rgb * 2.0;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(-1.0,-1.0), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2( 1.0,-1.0), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2(-1.0, 1.0), 0.001, 0.999)).rgb;
+  c += texture2D(tSrc, clamp(vUv + uTexel * vec2( 1.0, 1.0), 0.001, 0.999)).rgb;
+  gl_FragColor = vec4(c / 16.0, 1.0);
+}
+`;
+
+// Log2 luminance meter (32x18)
+const METER_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tSrc;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tSrc, vUv).rgb;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float v = clamp((log2(max(l, 0.00003)) + 14.0) / 20.0, 0.0, 1.0);
+  gl_FragColor = vec4(v, v, v, 1.0);
+}
+`;
+
+// Small-sensor grade + grain + readout + compression + vignette + damage
+const GRADE_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tLens;
+uniform sampler2D tGlow;
+uniform sampler2D tDirt;
+uniform float uExposure;
+uniform float uTime;
+uniform float uGrain;
+uniform float uBloom;
+uniform float uGrade;
+uniform float uDamage;     // 0..1 damage flash
+uniform float uLowHealth;  // 0..1 low health pulse
+uniform float uNight;      // 0..1
+uniform float uNvg;        // 0..1
+uniform vec2 uSunPos;      // screen-space sun direction
+uniform float uSunStrength;
+uniform vec2 uResolution;
+uniform vec2 uAspect;
+varying vec2 vUv;
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+void main() {
+  vec2 q = vUv * 2.0 - 1.0;
+  float r = length(q * uAspect);
+  vec2 texel = 1.0 / uResolution;
+
+  vec3 c = texture2D(tLens, vUv).rgb;
+
+  // Cheap sensor sharpening
+  vec3 n = texture2D(tLens, clamp(vUv + vec2(1.5, 0.0) * texel, 0.001, 0.999)).rgb
+         + texture2D(tLens, clamp(vUv - vec2(1.5, 0.0) * texel, 0.001, 0.999)).rgb
+         + texture2D(tLens, clamp(vUv + vec2(0.0, 1.5) * texel, 0.001, 0.999)).rgb
+         + texture2D(tLens, clamp(vUv - vec2(0.0, 1.5) * texel, 0.001, 0.999)).rgb;
+  float ratio = clamp(luma(c) / max(luma(n) * 0.25, 0.0001), 0.5, 1.9);
+  c *= mix(1.0, pow(ratio, 0.9), uGrade * 0.85);
+
+  // Glow from clipped highlights
+  c += texture2D(tGlow, vUv).rgb * 0.32 * uBloom;
+
+  // Exposure + automatic iris vignette
+  c *= uExposure;
+  c *= 1.0 / pow(1.0 + 0.42 * r * r, 2.0);
+
+  // Small sensor hard clip with short log roll-off
+  vec3 t = max(c - 0.55, vec3(0.0));
+  vec3 rolled = 0.55 + min(t, vec3(0.25)) + 0.2 * log(1.0 + max(t - 0.25, vec3(0.0)) / 0.2);
+  c = mix(c, rolled, step(0.55, c));
+  c = clamp(c, 0.0, 1.0);
+
+  // Small-sensor veiling glare / starburst around the sun or strong lights
+  if (uSunStrength > 0.01) {
+    vec2 sd = (vUv - uSunPos) * vec2(1.0, uAspect.y / max(uAspect.x, 0.01));
+    float d = length(sd);
+    float halo = exp(-d * 5.0) * 0.28 + exp(-d * 26.0) * 0.45;
+    float streak = exp(-abs(sd.y) * 55.0) * exp(-abs(sd.x) * 3.5) * 0.12;
+    c += vec3(1.05, 0.88, 0.65) * (halo + streak) * uSunStrength * uGrade;
+  }
+
+  // Real bodycam retains color (skin, uniforms, hazard paint); mild sensor desaturation
+  float lum = luma(c);
+  c = mix(vec3(lum), c, mix(1.0, 0.92, uGrade));
+  // Split-tone: warm highlights, cool shadows
+  vec3 shadowTint = mix(vec3(0.90, 0.96, 1.08), vec3(1.0, 0.99, 0.98), uNight);
+  vec3 highTint = vec3(1.04, 1.0, 0.95);
+  c *= mix(vec3(1.0), mix(shadowTint, highTint, smoothstep(0.1, 0.8, lum)), uGrade);
+
+  // Display gamma + contrast S-curve + black crush
+  c = pow(max(c - 0.008 * (1.0 - uNight * 0.7), 0.0), vec3(1.14 - 0.12 * uNight));
+  c = pow(max(c, 0.0), vec3(1.0 / 2.2));
+  c = mix(c, smoothstep(0.0, 1.0, c), (0.98 - 0.20 * uNight) * uGrade);
+  c -= (0.03 + 0.015 * uNight) * uGrade;
+
+  // Faint lens smudges / dust visible mainly against bright highlights
+  float dirt = texture2D(tDirt, vUv).r;
+  c *= 1.0 - dirt * 0.09 * uGrade * smoothstep(0.08, 0.65, luma(c));
+
+  // Sensor grain at 30Hz in 1.6px cells
+  float tick = floor(uTime * 30.0);
+  vec2 cell = floor(vUv * uResolution / 1.6);
+  float g1 = hash(cell + vec2(tick * 13.7, tick * 7.3)) - 0.5;
+  float g2 = hash(cell + vec2(tick * 29.1 + 41.0, tick * 3.9)) - 0.5;
+  float bright = luma(c);
+  float gAmt = uGrain * (0.07 + 0.02 * uNight) * (1.0 - 0.65 * bright);
+  c += vec3(g1, (g1 + g2) * 0.5, g2) * gAmt;
+
+  // Rolling CMOS read-out lines
+  float row = floor(vUv.y * uResolution.y * 0.5);
+  float line = hash(vec2(row, tick * 0.25)) - 0.5;
+  c += line * gAmt * 0.25;
+
+  // Encoder compression blocks in dark areas
+  vec2 block = floor(vUv * uResolution / 8.0);
+  float blk = hash(block + floor(tick * 0.5));
+  c *= 1.0 - (1.0 - smoothstep(0.02, 0.25, bright)) * uGrain * 0.09 * blk;
+
+  // Damage / low health
+  c = mix(c, vec3(c.r * 1.35 + 0.18, c.g * 0.28, c.b * 0.22), uDamage * 0.42);
+  c *= 1.0 - uLowHealth * 0.18 * (0.5 + 0.5 * sin(uTime * 7.0));
+
+  // Optional night vision (green gain, reduced grain floor)
+  if (uNvg > 0.01) {
+    float nv = luma(c);
+    vec3 green = vec3(nv * 0.12 + 0.02, nv * 1.18 + 0.05, nv * 0.16 + 0.02);
+    c = mix(c, green, uNvg);
+    c *= 1.0 + uNvg * 0.25 / (1.0 + r * r);
+  }
+
+  // Fisheye image circle
+  c *= 1.0 - smoothstep(1.02, 1.17, r);
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+`;
+
+function makeMat(frag, uniforms, opts = {}) {
+  return new THREE.ShaderMaterial({
+    vertexShader: VERT, fragmentShader: frag, uniforms,
+    depthTest: false, depthWrite: false, ...opts,
+  });
+}
+
+export class Bodycam {
+  constructor(renderer, settings) {
+    this.renderer = renderer;
+    this.settings = settings;
+    this.quadScene = new THREE.Scene();
+    this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+    this.quad.frustumCulled = false;
+    this.quadScene.add(this.quad);
+
+    this.accumMat = makeMat(ACCUM_FRAG, { tScene: { value: null }, uWeight: { value: 1 } });
+    this.lensMat = makeMat(LENS_FRAG, {
+      tSrc: { value: null }, uFisheye: { value: 0.82 }, uChroma: { value: 0.8 },
+      uZoom: { value: 1.0 }, uAspect: { value: new THREE.Vector2(1, 0.5625) }, uSkew: { value: 0 },
+    });
+    this.bloomDown0Mat = makeMat(BLOOM_DOWN0_FRAG, {
+      tSrc: { value: null }, uKnee: { value: 1.1 }, uTexel: { value: new THREE.Vector2() },
+    });
+    this.bloomDownMat = makeMat(BLOOM_DOWN_FRAG, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
+    this.bloomUpMat = makeMat(BLOOM_UP_FRAG, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
+    this.meterMat = makeMat(METER_FRAG, { tSrc: { value: null } });
+    this.dirtTexture = this.makeDirtTexture();
+    this.gradeMat = makeMat(GRADE_FRAG, {
+      tLens: { value: null }, tGlow: { value: null }, tDirt: { value: this.dirtTexture },
+      uExposure: { value: 1.0 }, uTime: { value: 0 },
+      uGrain: { value: 0.8 }, uBloom: { value: 0.8 }, uGrade: { value: 1.0 },
+      uDamage: { value: 0 }, uLowHealth: { value: 0 }, uNight: { value: 0 }, uNvg: { value: 0 },
+      uSunPos: { value: new THREE.Vector2(0.7, 0.8) }, uSunStrength: { value: 0 },
+      uResolution: { value: new THREE.Vector2(1280, 720) },
+      uAspect: { value: new THREE.Vector2(1, 0.5625) },
+    });
+
+    this.meterW = 32; this.meterH = 18;
+    this.meterTarget = new THREE.WebGLRenderTarget(this.meterW, this.meterH, {
+      type: THREE.UnsignedByteType, format: THREE.RGBAFormat,
+      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false,
+    });
+    this.meterBuffer = new Uint8Array(this.meterW * this.meterH * 4);
+    this.meterBusy = false;
+    this.exposure = 1.0;
+    this.wantExposure = 1.0;
+    this.exposureBias = 0;
+    this.exposuresDone = 0;
+    this.exposuresTotal = 4;
+    this.time = 0;
+    this.width = 1; this.height = 1;
+    this.allocate(1280, 720);
+  }
+
+  makeDirtTexture() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 512, 512);
+    // Soft fingerprint/smudge blotches
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * 512, y = Math.random() * 512, r = 10 + Math.random() * 55;
+      const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+      const a = 0.05 + Math.random() * 0.18;
+      g.addColorStop(0, `rgba(255,255,255,${a})`);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    // Fine hairs / scratches
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 0.7;
+    for (let i = 0; i < 18; i++) {
+      ctx.beginPath();
+      const x = Math.random() * 512, y = Math.random() * 512;
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + (Math.random() - 0.5) * 90, y + (Math.random() - 0.5) * 90,
+        x + (Math.random() - 0.5) * 140, y + (Math.random() - 0.5) * 140);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  }
+
+  allocate(cssWidth, cssHeight) {
+    const s = this.settings;
+    const dpr = Math.min(window.devicePixelRatio || 1, s.get('maxPixelRatio'));
+    const scale = s.get('resolutionScale') * dpr;
+    const w = Math.max(320, Math.round(cssWidth * scale));
+    const h = Math.max(180, Math.round(cssHeight * scale));
+    const ss = s.get('supersample');
+    const sw = Math.round(w * ss), sh = Math.round(h * ss);
+    if (this.width === w && this.height === h && this.sw === sw && this.sh === sh && this.msaa === s.get('msaa')) return;
+    this.width = w; this.height = h; this.sw = sw; this.sh = sh; this.msaa = s.get('msaa');
+    this.disposeTargets();
+    const hasFloat = this.renderer.extensions.has('EXT_color_buffer_float')
+      || this.renderer.extensions.has('EXT_color_buffer_half_float');
+    const half = {
+      type: hasFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    };
+    this.sceneTarget = new THREE.WebGLRenderTarget(sw, sh, { ...half, depthBuffer: true, samples: s.get('msaa') });
+    this.accumTarget = new THREE.WebGLRenderTarget(sw, sh, { ...half, depthBuffer: false });
+    this.lensTarget = new THREE.WebGLRenderTarget(w, h, { ...half, depthBuffer: false });
+
+    // Bloom pyramid
+    this.bloomDown = [];
+    this.bloomUp = [];
+    let bw = w, bh = h;
+    for (let i = 0; i < 6; i++) {
+      bw = Math.max(8, Math.floor(bw / 2));
+      bh = Math.max(8, Math.floor(bh / 2));
+      this.bloomDown.push(new THREE.WebGLRenderTarget(bw, bh, { ...half, depthBuffer: false }));
+      this.bloomUp.push(new THREE.WebGLRenderTarget(bw, bh, { ...half, depthBuffer: false }));
+      if (bw <= 8 || bh <= 8) break;
+    }
+    const aspect = w / h;
+    // Normalize so corner radial distance stays ~1.15 at any aspect (portrait or ultrawide)
+    const minor = Math.min(aspect, 1 / aspect);
+    const k = 1.147 / Math.sqrt(1 + minor * minor);
+    const ax = k * Math.min(1, aspect), ay = k * Math.min(1, 1 / aspect);
+    this.lensMat.uniforms.uAspect.value.set(ax, ay);
+    this.gradeMat.uniforms.uAspect.value.set(ax, ay);
+    this.gradeMat.uniforms.uResolution.value.set(w, h);
+    s.dirtyGraphics = false;
+  }
+  disposeTargets() {
+    for (const t of [this.sceneTarget, this.accumTarget, this.lensTarget,
+                     ...(this.bloomDown || []), ...(this.bloomUp || [])]) t?.dispose();
+  }
+  beginFrame(exposures) {
+    this.exposuresTotal = Math.max(1, Math.round(exposures));
+    this.exposuresDone = 0;
+  }
+  /** Render one sub-frame exposure (called N times per frame) */
+  captureExposure(scene, camera) {
+    const r = this.renderer;
+    r.setRenderTarget(this.sceneTarget);
+    r.clear(true, true, true);
+    r.render(scene, camera);
+
+    this.accumMat.uniforms.tScene.value = this.sceneTarget.texture;
+    this.accumMat.uniforms.uWeight.value = 1 / this.exposuresTotal;
+    this.accumMat.blending = this.exposuresDone === 0
+      ? THREE.NoBlending
+      : THREE.CustomBlending;
+    if (this.exposuresDone > 0) {
+      this.accumMat.blendSrc = THREE.OneFactor;
+      this.accumMat.blendDst = THREE.OneFactor;
+      this.accumMat.blendEquation = THREE.AddEquation;
+    }
+    this.draw(this.accumMat, this.accumTarget);
+    this.exposuresDone++;
+  }
+  draw(mat, target = null) {
+    this.quad.material = mat;
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.quadScene, this.quadCam);
+  }
+  /** Finalize frame: fisheye -> bloom -> meter -> grade -> screen */
+  resolve(dt, state = {}) {
+    const r = this.renderer;
+    const s = this.settings;
+    this.time += dt;
+
+    // 1. Lens
+    this.lensMat.uniforms.tSrc.value = this.accumTarget.texture;
+    this.lensMat.uniforms.uFisheye.value = s.get('fisheye');
+    this.lensMat.uniforms.uChroma.value = s.get('chroma');
+    this.lensMat.uniforms.uZoom.value = state.zoom || 1.0;
+    this.lensMat.uniforms.uSkew.value = state.skew || 0;
+    this.draw(this.lensMat, this.lensTarget);
+
+    // 2. Exposure meter (32x18 log-luminance readback — tiny, synchronous)
+    if (s.get('exposureMode') === 'auto') {
+      this.meterMat.uniforms.tSrc.value = this.lensTarget.texture;
+      this.draw(this.meterMat, this.meterTarget);
+      r.readRenderTargetPixels(this.meterTarget, 0, 0, this.meterW, this.meterH, this.meterBuffer);
+      this.updateMeter(dt);
+    }
+
+    // 3. Bloom pyramid
+    const levels = this.bloomDown.length;
+    this.bloomDown0Mat.uniforms.tSrc.value = this.lensTarget.texture;
+    this.bloomDown0Mat.uniforms.uKnee.value = 1.1 / Math.max(0.02, this.exposure);
+    this.bloomDown0Mat.uniforms.uTexel.value.set(1 / this.width, 1 / this.height);
+    this.draw(this.bloomDown0Mat, this.bloomDown[0]);
+    for (let i = 1; i < levels; i++) {
+      this.bloomDownMat.uniforms.tSrc.value = this.bloomDown[i - 1].texture;
+      this.bloomDownMat.uniforms.uTexel.value.set(1 / this.bloomDown[i - 1].width, 1 / this.bloomDown[i - 1].height);
+      this.draw(this.bloomDownMat, this.bloomDown[i]);
+    }
+    let bloomTex = this.bloomDown[levels - 1].texture;
+    for (let i = levels - 2; i >= 0; i--) {
+      this.bloomUpMat.uniforms.tSrc.value = bloomTex;
+      this.bloomUpMat.uniforms.uTexel.value.set(1 / this.bloomUp[i + 1].width, 1 / this.bloomUp[i + 1].height);
+      this.draw(this.bloomUpMat, this.bloomUp[i]);
+      bloomTex = this.bloomUp[i].texture;
+    }
+    this.bloomTex = bloomTex;
+
+    // 4. Grade to screen
+    const u = this.gradeMat.uniforms;
+    u.tLens.value = this.lensTarget.texture;
+    u.tGlow.value = bloomTex;
+    u.uExposure.value = s.get('exposureMode') === 'auto'
+      ? this.exposure * Math.pow(2, s.get('exposureBias'))
+      : s.get('manualExposure') * Math.pow(2, s.get('exposureBias'));
+    u.uTime.value = this.time;
+    u.uGrain.value = s.get('grain');
+    u.uBloom.value = s.get('bloom');
+    u.uGrade.value = s.get('colorGrade');
+    u.uDamage.value = state.damage || 0;
+    u.uLowHealth.value = state.lowHealth || 0;
+    u.uNight.value = state.night ? 1 : 0;
+    u.uNvg.value = s.get('nvg') ? 1 : 0;
+    u.uSunPos.value.copy(state.sunPos || u.uSunPos.value);
+    u.uSunStrength.value = state.sunStrength || 0;
+    this.draw(this.gradeMat, null);
+  }
+  updateMeter(dt) {
+    const buf = this.meterBuffer;
+    let sum = 0, wsum = 0;
+    const brightest = [];
+    for (let y = 0; y < this.meterH; y++) {
+      for (let x = 0; x < this.meterW; x++) {
+        const v = buf[(y * this.meterW + x) * 4] / 255;
+        const logL = v * 20 - 14;
+        const dx = (x + 0.5) / this.meterW * 2 - 1;
+        const dy = (y + 0.5) / this.meterH * 2 - 1;
+        const weight = Math.exp(-(dx * dx + dy * dy) * 5);
+        sum += logL * weight;
+        wsum += weight;
+        brightest.push(Math.pow(2, logL));
+      }
+    }
+    const avg = sum / wsum;
+    const ceiling = this.settings.get('nvg') ? 40 : 140;
+    let want = Math.min(ceiling, Math.max(0.02, 0.2 / Math.pow(2, avg)));
+    // Protect torch / practical lights in dark scenes
+    if (want > 5) {
+      brightest.sort((a, b) => b - a);
+      let top = 0;
+      for (let i = 0; i < 10; i++) top += brightest[i];
+      top /= 10;
+      if (top * want > 1.5) want = Math.min(want, 1.5 / top);
+    }
+    this.wantExposure = want;
+    const rate = want < this.exposure ? 5.5 : 1.6;
+    this.exposure *= Math.pow(want / Math.max(this.exposure, 0.001), 1 - Math.exp(-dt * rate));
+    this.exposure = Math.min(ceiling, Math.max(0.02, this.exposure));
+  }
+  dispose() { this.disposeTargets(); this.meterTarget.dispose(); }
+}
