@@ -1,8 +1,11 @@
 import * as THREE from 'three';
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { PhysicsWorld } from '../core/physics.js';
 import { canvasTexture, mulberry32, rand, clamp } from '../core/utils.js';
 
 const TEX_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/textures`;
+// Polyhaven HDRIs (CC0) via @pmndrs/assets; used for daytime image-based lighting
+const HDRI_URL = `${import.meta.env?.BASE_URL ?? '/'}assets/hdri/city.exr`;
 
 const SURFACE_SETS = {
   concrete: 'Concrete047A', concrete2: 'Concrete048', concrete3: 'Concrete034',
@@ -34,6 +37,21 @@ export class World {
     this.ready = false;
   }
 
+  /** Load the daytime HDRI; resolves to null (procedural sky fallback) on any failure. */
+  loadHdri() {
+    return new Promise((resolve) => {
+      try {
+        new EXRLoader().load(HDRI_URL, (tex) => {
+          tex.mapping = THREE.EquirectangularReflectionMapping;
+          this.hdri = tex;
+          resolve();
+        }, undefined, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
   async loadTextures() {
     const jobs = [];
     for (const [key, name] of Object.entries(SURFACE_SETS)) {
@@ -54,6 +72,7 @@ export class World {
         }));
       }
     }
+    jobs.push(this.loadHdri());
     await Promise.all(jobs);
     for (const key of Object.keys(SURFACE_SETS)) {
       const t = this.textures[key];
@@ -389,8 +408,6 @@ export class World {
   buildSkyAndLighting() {
     this.night = false;
     // PMREM environment for realistic metal reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
     const skyGeo = new THREE.SphereGeometry(60, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -422,7 +439,7 @@ export class World {
           gl_FragColor=vec4(mix(day,night,uNight),1.0);
         }`,
     });
-    envScene.add(new THREE.Mesh(skyGeo, skyMat));
+    this.skyGeo = skyGeo;
     this.skyMat = skyMat;
     // Visible overcast sky dome (radius inside camera far plane)
     const dome = new THREE.Mesh(new THREE.SphereGeometry(150, 24, 16), skyMat);
@@ -432,10 +449,8 @@ export class World {
     dome.material.fog = false;
     this.group.add(dome);
     this.skyDome = dome;
-    this.envRT = pmrem.fromScene(envScene, 0.04);
-    this.scene.environment = this.envRT.texture;
+    this.buildEnvironment();
     this.scene.environmentIntensity = 0.65;
-    pmrem.dispose();
 
     this.sun = new THREE.DirectionalLight(0xffc888, 6.1);
     this.sun.position.set(34, 24, -26);
@@ -516,16 +531,25 @@ export class World {
     this.group.add(this.dust);
   }
 
+  /** Image-based lighting: real HDRI by day, procedural sky at night (or if HDRI failed). */
+  buildEnvironment() {
+    this.envRT?.dispose();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    if (!this.night && this.hdri) {
+      this.envRT = pmrem.fromEquirectangular(this.hdri);
+    } else {
+      const s = new THREE.Scene();
+      s.add(new THREE.Mesh(this.skyGeo || new THREE.SphereGeometry(60, 24, 16), this.skyMat));
+      this.envRT = pmrem.fromScene(s, 0.04);
+    }
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+  }
+
   setNight(v) {
     this.night = v;
     this.skyMat.uniforms.uNight.value = v ? 1 : 0;
-    this.envRT.dispose();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const s = new THREE.Scene();
-    s.add(new THREE.Mesh(new THREE.SphereGeometry(40, 16, 12), this.skyMat));
-    this.envRT = pmrem.fromScene(s, 0.04);
-    this.scene.environment = this.envRT.texture;
-    pmrem.dispose();
+    this.buildEnvironment();
     this.sun.intensity = v ? 0.24 : 6.1;
     this.sun.color.setHex(v ? 0x8fa8d0 : 0xffc888);
     this.hemi.intensity = v ? 0.16 : 0.44;

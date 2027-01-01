@@ -52,6 +52,13 @@ class Game extends Emitter {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.autoClear = false;
+    // Diagnostics for bug reports: which GPU/driver path the browser actually gave us
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      console.info('[render] GPU:', dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        '| float RT:', !!this.renderer.extensions.has('EXT_color_buffer_float'));
+    } catch { /* diagnostics only */ }
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(111, window.innerWidth / window.innerHeight, 0.05, 180);
@@ -107,14 +114,17 @@ class Game extends Emitter {
   }
 
   buildContext() {
+    const game = this;
     return {
       world: this.world, player: this.player, profile: this.profile,
       settings: this.settings, audio: this.audio, fx: this.fx, combat: this.combat,
       camera: this.camera, rig: this.rig, viewmodel: this.viewmodel,
+      // Live getter: the mode controller keeps this object for the whole match
+      get time() { return game.time; },
       notify: (t, s = '', d = 2.4) => this.hud.banner(t, s, d),
       onHit: (headshot, kills) => { this.hud.hitmarker(headshot); this.settings.emit('hitmarker', headshot, kills); },
       onShot: () => {},
-      onWeaponChange: () => this.refreshWeapon(),
+      onWeaponChange: () => this.equipCurrentWeapon(),
       onMatchEnd: (r) => this.finishMatch(r),
       spawnZombie: (type) => this.spawnZombie(type),
       spawnEnemies: (n) => this.spawnTeam('enemy', n),
@@ -183,9 +193,15 @@ class Game extends Emitter {
     this.settings.dirtyGraphics = false;
   }
 
+  /** Full reset to the selected loadout (ammo, HP, gear) and re-equip the viewmodel. */
   async refreshWeapon() {
     if (!this.player) return;
     this.player.resetLoadout();
+    await this.equipCurrentWeapon();
+  }
+  /** Re-equip only the viewmodel for the currently selected slot (no loadout reset). */
+  async equipCurrentWeapon() {
+    if (!this.player) return;
     await this.viewmodel.setWeapon(this.player.weaponId, this.player.attachments, this.profile.loadout.perks);
   }
 
@@ -307,9 +323,11 @@ class Game extends Emitter {
     this.player.deadT = 0;
     this.player.damageFlash = 0;
     this.player.lastDamageT = this.time;
-    this.player.resetLoadout();
     this.rig.reset(x, 0, z, this.rig.yaw);
-    this.refreshWeapon();
+    this.refreshWeapon().then(() => {
+      // Gun Game keeps the player's ladder tier across respawns
+      if (this.modeController.mode === 'gungame' && !this.modeController.ended) this.modeController.equipLadderWeapon();
+    });
   }
 
   /** Handle discrete input & continuous movement (called per shutter substep) */
@@ -429,7 +447,8 @@ class Game extends Emitter {
   }
 
   updateActorModels(dt) {
-    for (const a of this.actors) {
+    // Iterate over a snapshot: dead actors are spliced out below
+    for (const a of [...this.actors]) {
       if (!a.model) continue;
       a.model.position.copy(a.pos);
       a.model.rotation.y = a.yaw;
@@ -517,6 +536,9 @@ class Game extends Emitter {
     const sunVec = this.world.sun.position.clone().sub(this.camera.position);
     const sunFacing = sunVec.clone().normalize().dot(camFwd);
     const sunNDC = this.world.sun.position.clone().project(this.camera);
+    if (this.bodycam.consumeSafeModeEvent()) {
+      this.hud.banner('SAFE GRAPHICS', 'AUTO-FALLBACK ENGAGED', 4);
+    }
     this.bodycam.resolve(rawDt, {
       damage: this.player.damageFlash,
       lowHealth: this.player.dead ? 1 : clamp(1 - this.player.hp / 35, 0, 1),

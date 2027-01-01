@@ -60,8 +60,10 @@ const rig = { addRecoil() {}, addShake() {} };
 const viewmodel = { getMuzzleWorld: () => new THREE.Vector3(0.15, 1.3, 3.5), fire() {} };
 
 let ended = null, notifications = 0, weaponChanges = 0;
+let simTime = 0;
 const ctx = {
   world, player, profile, settings, audio, fx, combat, camera, rig, viewmodel,
+  get time() { return simTime; },
   notify: () => notifications++,
   onHit: () => {}, onShot: () => {},
   onWeaponChange: () => weaponChanges++,
@@ -115,7 +117,7 @@ modes.start('zombie');
 assert(modes.wave === 1 && modes.spawnQueue.length > 0, 'zombie wave started');
 let dt = 1 / 60, shots = 0;
 for (let f = 0; f < 7200; f++) {
-  ctx.time = modes.time;
+  simTime = modes.time;
   modes.update(dt);
   ai.update(dt, world.actors.filter(a=>a!==player), player, modes.time, 'zombie');
   combat.update(dt, ctx);
@@ -149,7 +151,7 @@ assert(world.actors.filter((a) => a.team === 'ally').length === 4, '4 ally opera
 assert(world.actors.filter((a) => a.team === 'enemy').length === 4, '4 enemy operators');
 modes.start('tdm');
 for (let f = 0; f < 26000 && !ended; f++) {
-  ctx.time = modes.time;
+  simTime = modes.time;
   modes.update(dt);
   ai.update(dt, world.actors.filter(a=>a!==player), player, modes.time, 'tdm');
   combat.update(dt, ctx);
@@ -167,9 +169,31 @@ modes.start('gungame');
 assert(modes.getObjective().includes('TIER 1'), 'gun game starts at tier 1');
 modes.onKill({ killer: 'ally', victim: 'HOSTILE', victimTeam: 'enemy', headshot: false });
 assert(player.weaponId === 'mp5', 'gun game advances weapon');
+// Regression: health must not regenerate while recently damaged (shared game clock)
+simTime = 10; combat.update(0, ctx);
+player.hp = 50; player.armor = 0; player.lastDamageT = -100;
+combat.applyDamage(player, 5, false, 'enemy');
+assert(player.lastDamageT === 10, 'damage stamps the game clock');
+simTime = 12; modes.update(1);
+assert(player.hp === 45, 'no regen within 6 s of damage (hp=' + player.hp + ')');
+simTime = 20; modes.update(1);
+assert(player.hp > 45, 'regen resumes after 6 s without damage');
+player.hp = player.maxHp;
 modes.start('night');
 assert(world.night === true && player.flashlightOn === true, 'night raid blackout + flashlight');
 console.log('  ✓ gun game ladder & night raid');
+
+// Bodycam meter health: a broken GPU readback must be detected, a normal frame must not
+const { meterLooksBroken } = await import('../src/render/bodycam.js');
+const flatWhite = new Uint8Array(32 * 18 * 4).fill(255);
+const flatBlack = new Uint8Array(32 * 18 * 4).fill(0);
+const normal = new Uint8Array(32 * 18 * 4);
+for (let i = 0; i < normal.length; i += 4) { normal[i] = 90 + (i % 37); normal[i + 1] = normal[i]; normal[i + 2] = normal[i]; normal[i + 3] = 255; }
+assert(meterLooksBroken(flatWhite, 1.0) === true, 'saturated readback flagged');
+assert(meterLooksBroken(flatBlack, 1.0) === true, 'zero readback flagged');
+assert(meterLooksBroken(normal, 1.0) === false, 'normal meter not flagged');
+assert(meterLooksBroken(normal, 0.02) === true, 'exposure pinned at floor flagged');
+console.log('  ✓ bodycam meter health check');
 
 console.log(failures ? `  ✗ ${failures} FAILURE(S)` : '  ✓ ALL SIMULATIONS PASSED');
 process.exit(failures ? 1 : 0);

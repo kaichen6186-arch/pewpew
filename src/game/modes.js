@@ -140,7 +140,9 @@ export class ModeController {
       }
     }
     // Health regeneration (not on hardcore night mode)
-    if (!player.dead && this.mode !== 'night' && this.time - player.lastDamageT > 6 && player.hp < player.maxHp) {
+    // Regen must use the same game clock that stamps lastDamageT in combat
+    const now = this.ctx.time ?? this.time;
+    if (!player.dead && this.mode !== 'night' && now - player.lastDamageT > 6 && player.hp < player.maxHp) {
       player.hp = Math.min(player.maxHp, player.hp + 6.5 * dt);
     }
     if (!player.dead && player.hp < player.maxHp * 0.3 && Math.floor(this.time) % 2 === 0 && Math.random() < dt * 2) {
@@ -171,7 +173,7 @@ export class ModeController {
     } else if (this.mode === 'tdm' && ev.victimTeam === 'ally') {
       this.enemyScore++;
     }
-    if (ev.headshot && ev.killer === 'ally') notify('HEADSHOT', `+${ev.victimTeam === 'zombie' ? 150 : 170} XP`);
+    if (ev.headshot && ev.killer === 'ally') notify('HEADSHOT', '+30 XP BONUS');
   }
   onPlayerDeath() {
     this.deaths++;

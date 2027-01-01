@@ -1,5 +1,20 @@
 import * as THREE from 'three';
 
+/**
+ * Health check for the exposure meter readback. A GPU that returns a flat,
+ * fully saturated (all 0 or all 255) meter, or exposure pinned at its floor,
+ * produces an all-black bodycam image. Returns true when the sample is suspect.
+ */
+export function meterLooksBroken(buffer, exposure, floor = 0.0205) {
+  const r0 = buffer[0];
+  let flat = true;
+  for (let i = 4; i < buffer.length; i += 4) {
+    if (buffer[i] !== r0) { flat = false; break; }
+  }
+  const saturated = flat && (r0 === 0 || r0 === 255);
+  return saturated || exposure <= floor;
+}
+
 const VERT = /* glsl */`
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
@@ -340,6 +355,10 @@ export class Bodycam {
     });
     this.meterBuffer = new Uint8Array(this.meterW * this.meterH * 4);
     this.meterBusy = false;
+    // Self-healing: sustained broken meter readback switches to a safe pipeline
+    this.safeMode = false;
+    this.badMeterSamples = 0;
+    this.safeModeEvent = false;
     this.exposure = 1.0;
     this.wantExposure = 1.0;
     this.exposureBias = 0;
@@ -385,10 +404,11 @@ export class Bodycam {
     const scale = s.get('resolutionScale') * dpr;
     const w = Math.max(320, Math.round(cssWidth * scale));
     const h = Math.max(180, Math.round(cssHeight * scale));
-    const ss = s.get('supersample');
+    const ss = this.safeMode ? 1.0 : s.get('supersample');
+    const msaa = this.safeMode ? 0 : s.get('msaa');
     const sw = Math.round(w * ss), sh = Math.round(h * ss);
-    if (this.width === w && this.height === h && this.sw === sw && this.sh === sh && this.msaa === s.get('msaa')) return;
-    this.width = w; this.height = h; this.sw = sw; this.sh = sh; this.msaa = s.get('msaa');
+    if (this.width === w && this.height === h && this.sw === sw && this.sh === sh && this.msaa === msaa) return;
+    this.width = w; this.height = h; this.sw = sw; this.sh = sh; this.msaa = msaa;
     this.disposeTargets();
     const hasFloat = this.renderer.extensions.has('EXT_color_buffer_float')
       || this.renderer.extensions.has('EXT_color_buffer_half_float');
@@ -396,7 +416,7 @@ export class Bodycam {
       type: hasFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
       format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
     };
-    this.sceneTarget = new THREE.WebGLRenderTarget(sw, sh, { ...half, depthBuffer: true, samples: s.get('msaa') });
+    this.sceneTarget = new THREE.WebGLRenderTarget(sw, sh, { ...half, depthBuffer: true, samples: msaa });
     this.accumTarget = new THREE.WebGLRenderTarget(sw, sh, { ...half, depthBuffer: false });
     this.lensTarget = new THREE.WebGLRenderTarget(w, h, { ...half, depthBuffer: false });
 
@@ -469,11 +489,14 @@ export class Bodycam {
     this.draw(this.lensMat, this.lensTarget);
 
     // 2. Exposure meter (32x18 log-luminance readback — tiny, synchronous)
-    if (s.get('exposureMode') === 'auto') {
+    // Readback forces a GPU sync, so sample every other frame; the meter is smoothed anyway.
+    this.meterFrame = (this.meterFrame || 0) + 1;
+    if (s.get('exposureMode') === 'auto' && !this.safeMode && this.meterFrame % 2 === 0) {
       this.meterMat.uniforms.tSrc.value = this.lensTarget.texture;
       this.draw(this.meterMat, this.meterTarget);
       r.readRenderTargetPixels(this.meterTarget, 0, 0, this.meterW, this.meterH, this.meterBuffer);
-      this.updateMeter(dt);
+      this.updateMeter(dt * 2);
+      this.checkMeterHealth();
     }
 
     // 3. Bloom pyramid
@@ -500,7 +523,7 @@ export class Bodycam {
     const u = this.gradeMat.uniforms;
     u.tLens.value = this.lensTarget.texture;
     u.tGlow.value = bloomTex;
-    u.uExposure.value = s.get('exposureMode') === 'auto'
+    u.uExposure.value = (s.get('exposureMode') === 'auto' && !this.safeMode)
       ? this.exposure * Math.pow(2, s.get('exposureBias'))
       : s.get('manualExposure') * Math.pow(2, s.get('exposureBias'));
     u.uTime.value = this.time;
@@ -514,6 +537,24 @@ export class Bodycam {
     u.uSunPos.value.copy(state.sunPos || u.uSunPos.value);
     u.uSunStrength.value = state.sunStrength || 0;
     this.draw(this.gradeMat, null);
+  }
+  checkMeterHealth() {
+    if (meterLooksBroken(this.meterBuffer, this.exposure)) this.badMeterSamples++;
+    else this.badMeterSamples = Math.max(0, this.badMeterSamples - 1);
+    // ~90 meter samples (about 3 s of play) of broken readback -> engage safe mode once
+    if (!this.safeMode && this.badMeterSamples > 90) {
+      this.safeMode = true;
+      this.safeModeEvent = true;
+      this.exposure = 1.0;
+      // Targets are reallocated at the start of the next frame (never mid-resolve)
+      console.warn('[bodycam] exposure meter unhealthy; engaging safe graphics mode (no MSAA, no supersample, fixed exposure)');
+    }
+  }
+  /** Returns true once after safe mode engages, so the game can tell the player. */
+  consumeSafeModeEvent() {
+    const e = this.safeModeEvent;
+    this.safeModeEvent = false;
+    return e;
   }
   updateMeter(dt) {
     const buf = this.meterBuffer;

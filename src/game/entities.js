@@ -106,7 +106,15 @@ export class Actor {
     if (this.mixer) this.mixer.update(dt);
   }
   dispose(scene) {
-    if (this.model) scene.remove(this.model);
+    if (!this.model) return;
+    scene.remove(this.model);
+    // Per-actor materials are cloned in buildActorModel; free their GPU programs/textures
+    this.model.traverse((o) => {
+      if (!o.isMesh) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) m?.dispose?.();
+    });
+    this.model = null;
   }
 }
 
