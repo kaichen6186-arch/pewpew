@@ -25,7 +25,6 @@ export class PhysicsWorld {
     const deltas = [dx, dz];
     for (let ai = 0; ai < 2; ai++) {
       const axis = axes[ai];
-      const other = axes[1 - ai];
       const delta = deltas[ai];
       if (Math.abs(delta) < 1e-7) continue;
       const old = pos[axis];
@@ -54,18 +53,17 @@ export class PhysicsWorld {
       if (b.max[1] <= pos.y + 0.08 && b.max[1] > ground) ground = b.max[1];
     }
     pos.y += dy;
-    if (pos.y <= ground) { pos.y = ground; this.grounded = true; }
-    else this.grounded = false;
+    let grounded = false;
+    if (pos.y <= ground) { pos.y = ground; grounded = true; }
     // Ceiling check
     for (const b of this.boxes) {
       if (pos.x + radius <= b.min[0] || pos.x - radius >= b.max[0]) continue;
       if (pos.z + radius <= b.min[2] || pos.z - radius >= b.max[2]) continue;
       if (b.min[1] > pos.y + 0.1 && b.min[1] < pos.y + height) {
         pos.y = Math.min(pos.y, b.min[1] - height);
-        if (dy > 0) this.velY = 0;
       }
     }
-    return this.grounded;
+    return grounded;
   }
   /** Raycast against all solid AABBs; returns {dist, point, normal, box} or null */
   raycast(ox, oy, oz, dx, dy, dz, maxDist = 200, ignoreShootThrough = false) {

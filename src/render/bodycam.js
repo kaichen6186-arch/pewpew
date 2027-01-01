@@ -14,7 +14,7 @@ varying vec2 vUv;
 void main() { gl_FragColor = vec4(texture2D(tScene, vUv).rgb * uWeight, 1.0); }
 `;
 
-// Equidistant fisheye + lateral chromatic aberration + radial smear
+// Equidistant fisheye + lateral chromatic aberration + radial smear + distortion
 const LENS_FRAG = /* glsl */`
 precision highp float;
 uniform sampler2D tSrc;
@@ -41,27 +41,36 @@ vec2 project(vec2 q) {
 
 void main() {
   vec2 q = (vUv * 2.0 - 1.0) / max(uZoom, 0.5);
+  // CMOS rolling-shutter skew (more pronounced on fast panning)
   q.x += q.y * uSkew;
   float r = length(q * uAspect);
   float r2 = r * r;
-  float chroma = 0.012 * r2 * uChroma;
-  float blur = 0.014 * pow(r, 4.0) * (0.35 + 0.65 * uFisheye);
+  // Chromatic aberration increases quadratically toward edges — key bodycam signature
+  float chroma = 0.014 * r2 * uChroma;
+  // Radial blur increases dramatically at edges (barrel distortion blur)
+  float blur = 0.016 * pow(r, 3.5) * (0.4 + 0.6 * uFisheye);
+  // Additional tangential distortion (real cheap wide lenses have this)
+  float tangential = 0.003 * r2 * r * uFisheye;
 
   vec2 uvG = project(q);
   vec2 uvR = project(q * (1.0 + chroma));
-  vec2 uvB = project(q * (1.0 - chroma));
+  vec2 uvB = project(q * (1.0 - chroma * 0.85));
   vec2 dir = normalize(q + vec2(1e-5));
   vec2 stepUv = (dir * uAspect) * blur * 0.5;
 
+  // Multi-sample with weighted kernel for smoother edge blur
   vec3 sum = vec3(0.0);
   float wsum = 0.0;
-  for (int i = -3; i <= 3; i++) {
-    float fi = float(i) / 3.0;
-    float w = 1.0 - abs(fi) * 0.55;
+  for (int i = -4; i <= 4; i++) {
+    float fi = float(i) / 4.0;
+    // Gaussian-like weight
+    float w = exp(-fi * fi * 3.0);
     vec2 o = stepUv * fi;
-    sum.r += texture2D(tSrc, clamp(uvR + o, 0.001, 0.999)).r * w;
+    // Add tangential offset for realistic lens imperfection
+    vec2 tOff = vec2(-dir.y, dir.x) * tangential * fi;
+    sum.r += texture2D(tSrc, clamp(uvR + o + tOff, 0.001, 0.999)).r * w;
     sum.g += texture2D(tSrc, clamp(uvG + o, 0.001, 0.999)).g * w;
-    sum.b += texture2D(tSrc, clamp(uvB + o, 0.001, 0.999)).b * w;
+    sum.b += texture2D(tSrc, clamp(uvB + o - tOff, 0.001, 0.999)).b * w;
     wsum += w;
   }
   gl_FragColor = vec4(sum / wsum, 1.0);
@@ -159,6 +168,16 @@ float hash(vec2 p) {
 
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
+// ACES-like tonemapping for more filmic response
+vec3 aces(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c2 = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c2 * x + d) + e), 0.0, 1.0);
+}
+
 void main() {
   vec2 q = vUv * 2.0 - 1.0;
   float r = length(q * uAspect);
@@ -166,7 +185,7 @@ void main() {
 
   vec3 c = texture2D(tLens, vUv).rgb;
 
-  // Cheap sensor sharpening
+  // Sensor sharpening — unsharp mask for detail recovery (like real bodycam ISP)
   vec3 n = texture2D(tLens, clamp(vUv + vec2(1.5, 0.0) * texel, 0.001, 0.999)).rgb
          + texture2D(tLens, clamp(vUv - vec2(1.5, 0.0) * texel, 0.001, 0.999)).rgb
          + texture2D(tLens, clamp(vUv + vec2(0.0, 1.5) * texel, 0.001, 0.999)).rgb
@@ -174,78 +193,110 @@ void main() {
   float ratio = clamp(luma(c) / max(luma(n) * 0.25, 0.0001), 0.5, 1.9);
   c *= mix(1.0, pow(ratio, 0.9), uGrade * 0.85);
 
-  // Glow from clipped highlights
-  c += texture2D(tGlow, vUv).rgb * 0.32 * uBloom;
+  // Glow from clipped highlights — more realistic halation for small sensors
+  vec3 glow = texture2D(tGlow, vUv).rgb;
+  c += glow * 0.38 * uBloom;
+  // Soft halo spread around brightest areas (simulates sensor blooming)
+  float glowLuma = luma(glow);
+  c += vec3(0.95, 0.88, 0.75) * glowLuma * 0.08 * uBloom;
 
-  // Exposure + automatic iris vignette
+  // Exposure + realistic optical vignette (cos^4 falloff)
   c *= uExposure;
-  c *= 1.0 / pow(1.0 + 0.42 * r * r, 2.0);
+  float vignette = 1.0 / pow(1.0 + 0.48 * r * r, 2.0);
+  c *= vignette;
 
-  // Small sensor hard clip with short log roll-off
-  vec3 t = max(c - 0.55, vec3(0.0));
-  vec3 rolled = 0.55 + min(t, vec3(0.25)) + 0.2 * log(1.0 + max(t - 0.25, vec3(0.0)) / 0.2);
-  c = mix(c, rolled, step(0.55, c));
-  c = clamp(c, 0.0, 1.0);
+  // Filmic tonemapping (ACES approximation) before final grade
+  c = aces(c * 1.1);
 
   // Small-sensor veiling glare / starburst around the sun or strong lights
+  // Real bodycams show prominent lens flare from strong light sources
   if (uSunStrength > 0.01) {
     vec2 sd = (vUv - uSunPos) * vec2(1.0, uAspect.y / max(uAspect.x, 0.01));
     float d = length(sd);
-    float halo = exp(-d * 5.0) * 0.28 + exp(-d * 26.0) * 0.45;
-    float streak = exp(-abs(sd.y) * 55.0) * exp(-abs(sd.x) * 3.5) * 0.12;
-    c += vec3(1.05, 0.88, 0.65) * (halo + streak) * uSunStrength * uGrade;
+    // Bright core disc
+    float halo = exp(-d * 5.0) * 0.32 + exp(-d * 28.0) * 0.5;
+    // Horizontal anamorphic streak (characteristic of wide-angle optics)
+    float streak = exp(-abs(sd.y) * 48.0) * exp(-abs(sd.x) * 3.0) * 0.15;
+    // Secondary ghost element on opposite side
+    vec2 ghostDir = uSunPos - vec2(0.5);
+    vec2 ghostPos = vec2(0.5) - ghostDir * 0.6;
+    float ghostDist = length((vUv - ghostPos) * vec2(1.0, uAspect.y / max(uAspect.x, 0.01)));
+    float ghost = exp(-ghostDist * 12.0) * 0.06;
+    c += vec3(1.1, 0.92, 0.68) * (halo + streak) * uSunStrength * uGrade;
+    c += vec3(0.7, 0.85, 1.0) * ghost * uSunStrength * uGrade;
   }
 
-  // Real bodycam retains color (skin, uniforms, hazard paint); mild sensor desaturation
+  // Real bodycam retains color; mild sensor desaturation in shadows
   float lum = luma(c);
-  c = mix(vec3(lum), c, mix(1.0, 0.92, uGrade));
-  // Split-tone: warm highlights, cool shadows
-  vec3 shadowTint = mix(vec3(0.90, 0.96, 1.08), vec3(1.0, 0.99, 0.98), uNight);
-  vec3 highTint = vec3(1.04, 1.0, 0.95);
-  c *= mix(vec3(1.0), mix(shadowTint, highTint, smoothstep(0.1, 0.8, lum)), uGrade);
+  c = mix(vec3(lum), c, mix(1.0, 0.90, uGrade));
+  // Split-tone: warm highlights, cool shadows (characteristic of bodycam ISP)
+  vec3 shadowTint = mix(vec3(0.88, 0.94, 1.10), vec3(1.0, 0.98, 0.96), uNight);
+  vec3 highTint = vec3(1.06, 1.01, 0.93);
+  c *= mix(vec3(1.0), mix(shadowTint, highTint, smoothstep(0.08, 0.75, lum)), uGrade);
 
-  // Display gamma + contrast S-curve + black crush
-  c = pow(max(c - 0.008 * (1.0 - uNight * 0.7), 0.0), vec3(1.14 - 0.12 * uNight));
+  // Contrast S-curve + black crush (bodycams clip blacks heavily)
+  c = pow(max(c - 0.012 * (1.0 - uNight * 0.7), 0.0), vec3(1.16 - 0.14 * uNight));
   c = pow(max(c, 0.0), vec3(1.0 / 2.2));
-  c = mix(c, smoothstep(0.0, 1.0, c), (0.98 - 0.20 * uNight) * uGrade);
-  c -= (0.03 + 0.015 * uNight) * uGrade;
+  c = mix(c, smoothstep(0.0, 1.0, c), (0.96 - 0.22 * uNight) * uGrade);
+  c -= (0.035 + 0.018 * uNight) * uGrade;
 
   // Faint lens smudges / dust visible mainly against bright highlights
+  // Real bodycams always have a dirty lens element
   float dirt = texture2D(tDirt, vUv).r;
-  c *= 1.0 - dirt * 0.09 * uGrade * smoothstep(0.08, 0.65, luma(c));
+  float dirtVisibility = smoothstep(0.05, 0.55, luma(c));
+  c *= 1.0 - dirt * 0.12 * uGrade * dirtVisibility;
+  // Smudge halation — dirt catches light from bright areas
+  c += dirt * vec3(0.6, 0.55, 0.45) * 0.025 * uGrade * dirtVisibility * glowLuma;
 
-  // Sensor grain at 30Hz in 1.6px cells
+  // Sensor grain at 30Hz in 1.6px cells — more realistic noise pattern
   float tick = floor(uTime * 30.0);
   vec2 cell = floor(vUv * uResolution / 1.6);
   float g1 = hash(cell + vec2(tick * 13.7, tick * 7.3)) - 0.5;
   float g2 = hash(cell + vec2(tick * 29.1 + 41.0, tick * 3.9)) - 0.5;
   float bright = luma(c);
-  float gAmt = uGrain * (0.07 + 0.02 * uNight) * (1.0 - 0.65 * bright);
+  // Noise floor: real sensors have more noise in shadows but some in highlights too
+  float noiseShape = 0.3 + 0.7 * (1.0 - smoothstep(0.0, 0.5, bright));
+  float gAmt = uGrain * (0.08 + 0.025 * uNight) * noiseShape;
+  // Chromatic noise (different noise in R, G, B channels — very realistic)
   c += vec3(g1, (g1 + g2) * 0.5, g2) * gAmt;
+  // Fixed-pattern noise (spatially consistent, like real sensor hot pixels)
+  float fpn = hash(cell * 0.5) - 0.5;
+  c += fpn * gAmt * 0.15;
 
-  // Rolling CMOS read-out lines
+  // Rolling CMOS read-out lines — more visible in real bodycams
   float row = floor(vUv.y * uResolution.y * 0.5);
   float line = hash(vec2(row, tick * 0.25)) - 0.5;
-  c += line * gAmt * 0.25;
+  c += line * gAmt * 0.3;
 
-  // Encoder compression blocks in dark areas
+  // Encoder compression blocks in dark areas — JPEG artifact simulation
   vec2 block = floor(vUv * uResolution / 8.0);
   float blk = hash(block + floor(tick * 0.5));
-  c *= 1.0 - (1.0 - smoothstep(0.02, 0.25, bright)) * uGrain * 0.09 * blk;
+  float darkMask = 1.0 - smoothstep(0.02, 0.22, bright);
+  c *= 1.0 - darkMask * uGrain * 0.11 * blk;
+  // Block edge artifacts
+  vec2 blockEdge = fract(vUv * uResolution / 8.0);
+  float edgeMask = step(blockEdge.x, 0.06) + step(blockEdge.y, 0.06);
+  c -= edgeMask * darkMask * uGrain * 0.015 * blk;
+
+  // Scan line artifacts (subtle horizontal banding from CMOS sensor)
+  float scanline = sin(vUv.y * uResolution.y * 3.14159) * 0.008 * uGrade;
+  c -= scanline;
 
   // Damage / low health
   c = mix(c, vec3(c.r * 1.35 + 0.18, c.g * 0.28, c.b * 0.22), uDamage * 0.42);
-  c *= 1.0 - uLowHealth * 0.18 * (0.5 + 0.5 * sin(uTime * 7.0));
+  c *= 1.0 - uLowHealth * 0.2 * (0.5 + 0.5 * sin(uTime * 7.0));
 
-  // Optional night vision (green gain, reduced grain floor)
+  // Optional night vision
   if (uNvg > 0.01) {
     float nv = luma(c);
-    vec3 green = vec3(nv * 0.12 + 0.02, nv * 1.18 + 0.05, nv * 0.16 + 0.02);
+    vec3 green = vec3(nv * 0.1 + 0.015, nv * 1.22 + 0.06, nv * 0.14 + 0.015);
     c = mix(c, green, uNvg);
-    c *= 1.0 + uNvg * 0.25 / (1.0 + r * r);
+    c *= 1.0 + uNvg * 0.3 / (1.0 + r * r);
+    // NV intensifies noise
+    c += (g1 + g2) * 0.5 * uNvg * 0.05;
   }
 
-  // Fisheye image circle
+  // Fisheye image circle — soft edge
   c *= 1.0 - smoothstep(1.02, 1.17, r);
   gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
@@ -436,7 +487,8 @@ export class Bodycam {
     // 3. Bloom pyramid
     const levels = this.bloomDown.length;
     this.bloomDown0Mat.uniforms.tSrc.value = this.lensTarget.texture;
-    this.bloomDown0Mat.uniforms.uKnee.value = 1.1 / Math.max(0.02, this.exposure);
+    // Lower knee = more highlight blooming (bodycams clip bright sources easily)
+    this.bloomDown0Mat.uniforms.uKnee.value = 0.85 / Math.max(0.02, this.exposure);
     this.bloomDown0Mat.uniforms.uTexel.value.set(1 / this.width, 1 / this.height);
     this.draw(this.bloomDown0Mat, this.bloomDown[0]);
     for (let i = 1; i < levels; i++) {
@@ -500,7 +552,8 @@ export class Bodycam {
       if (top * want > 1.5) want = Math.min(want, 1.5 / top);
     }
     this.wantExposure = want;
-    const rate = want < this.exposure ? 5.5 : 1.6;
+    // Real bodycams react slowly to brightness changes (hunting for exposure)
+    const rate = want < this.exposure ? 4.2 : 1.2;
     this.exposure *= Math.pow(want / Math.max(this.exposure, 0.001), 1 - Math.exp(-dt * rate));
     this.exposure = Math.min(ceiling, Math.max(0.02, this.exposure));
   }

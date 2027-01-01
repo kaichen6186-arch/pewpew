@@ -158,38 +158,49 @@ export class FX {
     this.world.addDecal(point, normal, 'bullet');
   }
   spawnMuzzleSmoke(pos, dir) {
-    for (let i = 0; i < 3; i++) {
+    // More smoke particles for dramatic bodycam muzzle blast
+    for (let i = 0; i < 5; i++) {
       this.smoke.spawn(pos.x + dir.x * 0.1, pos.y + dir.y * 0.1, pos.z + dir.z * 0.1,
-        dir.x * rand(0.5, 1.6) + rand(-0.3, 0.3), rand(0.1, 0.5), dir.z * rand(0.5, 1.6) + rand(-0.3, 0.3),
-        rand(0.08, 0.16), rand(0.35, 0.7), -0.35);
+        dir.x * rand(0.6, 2.0) + rand(-0.4, 0.4), rand(0.2, 0.7), dir.z * rand(0.6, 2.0) + rand(-0.4, 0.4),
+        rand(0.1, 0.22), rand(0.4, 0.85), -0.35);
     }
-    for (let i = 0; i < 4; i++) {
+    // Hot gas particles that illuminate the smoke
+    for (let i = 0; i < 6; i++) {
       this.sparks.spawn(pos.x, pos.y, pos.z,
-        dir.x * rand(3, 8) + rand(-1.2, 1.2), dir.y * rand(3, 8) + rand(-1, 1), dir.z * rand(3, 8) + rand(-1.2, 1.2),
-        rand(0.005, 0.012), rand(0.04, 0.1), 4);
+        dir.x * rand(4, 10) + rand(-1.5, 1.5), dir.y * rand(4, 10) + rand(-1.5, 1.5), dir.z * rand(4, 10) + rand(-1.5, 1.5),
+        rand(0.006, 0.015), rand(0.04, 0.12), 4);
     }
   }
   spawnExplosion(point, radius = 4) {
-    for (let i = 0; i < 45; i++) {
-      const a = rand(0, 6.28), e = rand(-0.2, 1.2), sp = rand(2, 12);
+    // More dramatic explosion with layered particle types
+    for (let i = 0; i < 55; i++) {
+      const a = rand(0, 6.28), e = rand(-0.3, 1.4), sp = rand(3, 14);
       this.sparks.spawn(point[0], point[1], point[2], Math.cos(a) * sp, Math.sin(e) * sp, Math.sin(a) * sp,
-        rand(0.02, 0.06), rand(0.2, 0.7), 9);
+        rand(0.02, 0.07), rand(0.25, 0.8), 9);
     }
-    for (let i = 0; i < 28; i++) {
+    // Dense core smoke
+    for (let i = 0; i < 35; i++) {
       const a = rand(0, 6.28), sp = rand(0.5, 4);
-      this.smoke.spawn(point[0], point[1] + 0.2, point[2], Math.cos(a) * sp, rand(0.4, 2.8), Math.sin(a) * sp,
-        rand(0.25, 0.55), rand(1.1, 2.2), -0.6);
+      this.smoke.spawn(point[0], point[1] + 0.2, point[2], Math.cos(a) * sp, rand(0.5, 3.2), Math.sin(a) * sp,
+        rand(0.3, 0.65), rand(1.2, 2.6), -0.6);
     }
-    for (let i = 0; i < 24; i++) {
-      const a = rand(0, 6.28), sp = rand(1, 6);
-      this.dust.spawn(point[0], point[1], point[2], Math.cos(a) * sp, rand(0.5, 3.5), Math.sin(a) * sp,
-        rand(0.1, 0.3), rand(0.8, 1.8), 1.8);
+    // Ground dust ring
+    for (let i = 0; i < 30; i++) {
+      const a = rand(0, 6.28), sp = rand(1.5, 7);
+      this.dust.spawn(point[0], point[1], point[2], Math.cos(a) * sp, rand(0.6, 4.0), Math.sin(a) * sp,
+        rand(0.12, 0.35), rand(0.9, 2.0), 1.8);
     }
     this.world.addDecal([point[0], 0.02, point[2]], [0, 1, 0], 'scorch');
-    const l = new THREE.PointLight(0xff8c38, 90, radius * 4, 2);
+    // Much brighter explosion light
+    const l = new THREE.PointLight(0xff9640, 140, radius * 5, 1.8);
     l.position.set(point[0], point[1] + 0.5, point[2]);
     this.scene.add(l);
-    this.explosionLights.push({ light: l, life: 0.22 });
+    this.explosionLights.push({ light: l, life: 0.28 });
+    // Secondary flash
+    const l2 = new THREE.PointLight(0xffd090, 60, radius * 3, 2);
+    l2.position.set(point[0], point[1] + 1.5, point[2]);
+    this.scene.add(l2);
+    this.explosionLights.push({ light: l2, life: 0.15 });
   }
   update(dt) {
     this.sparks.update(dt);

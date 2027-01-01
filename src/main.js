@@ -46,11 +46,12 @@ class Game extends Emitter {
     progress(0.08, 'INITIALIZING WEBGL2 RENDERER...');
     this.renderer = new THREE.WebGLRenderer({
       canvas, antialias: false, powerPreference: 'high-performance', stencil: false,
+      precision: 'highp',
     });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
 
     this.scene = new THREE.Scene();

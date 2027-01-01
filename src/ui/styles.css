@@ -30,15 +30,15 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .loading-status { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 10px; letter-spacing: 1px; }
 
 /* HUD */
-.hud { position: absolute; inset: 0; pointer-events: none; z-index: 10; font-family: var(--mono); text-shadow: 0 1px 3px rgba(0,0,0,0.95); }
+.hud { position: absolute; inset: 0; pointer-events: none; z-index: 10; font-family: var(--mono); text-shadow: 0 1px 3px rgba(0,0,0,0.95); -webkit-font-smoothing: antialiased; }
 .hud-corner { position: absolute; font-size: 11px; letter-spacing: 0.6px; line-height: 1.55; color: rgba(232,236,230,0.78); }
 .hud-tl { top: 18px; left: 22px; }
 .hud-tr { top: 18px; right: 22px; text-align: right; }
 .hud-bl { bottom: 20px; left: 22px; }
 .hud-br { bottom: 20px; right: 22px; text-align: right; }
 .hud-tc { top: 14px; left: 50%; transform: translateX(-50%); text-align: center; }
-.rec-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--red); margin-right: 6px; animation: blink 1.2s infinite; box-shadow: 0 0 6px var(--red); }
-@keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0.15; } }
+.rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 6px; animation: blink 1.0s infinite; box-shadow: 0 0 8px var(--red), 0 0 3px var(--red); }
+@keyframes blink { 0%,45% { opacity: 1; } 50%,100% { opacity: 0.12; } }
 .burnin { color: rgba(226,232,224,0.66); font-size: 10px; }
 .burnin-dim { color: rgba(200,208,200,0.45); font-size: 9px; }
 .hud-objective { font-family: var(--font); font-size: 16px; font-weight: 700; letter-spacing: 2.2px; color: #f0efe6; }
@@ -57,8 +57,8 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .bar-armor > i { background: linear-gradient(90deg, #4c7f96, #86c0d6); }
 .hud-gear { margin-top: 8px; font-size: 10px; color: rgba(230,235,228,.7); }
 .hud-gear b { color: var(--amber); }
-.ammo-big { font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: -1px; color: #f4f3eb; }
-.ammo-res { font-size: 15px; color: var(--muted); margin-left: 4px; }
+.ammo-big { font-size: 42px; font-weight: 700; line-height: 1; letter-spacing: -1px; color: #f4f3eb; font-feature-settings: 'tnum'; }
+.ammo-res { font-size: 16px; color: var(--muted); margin-left: 4px; }
 .ammo-meta { font-size: 10px; letter-spacing: 1.4px; color: rgba(230,235,228,.65); margin-top: 4px; }
 .ammo-low { color: var(--red) !important; }
 .firemode { color: var(--amber); font-size: 10px; letter-spacing: 1px; }
@@ -90,8 +90,8 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .dmg-ind.show { opacity: 1; }
 .banner { position: absolute; left: 50%; top: 26%; transform: translateX(-50%); text-align: center; opacity: 0; transition: opacity .3s; }
 .banner.show { opacity: 1; }
-.banner-title { font-size: 34px; font-weight: 800; letter-spacing: 5px; color: #f2efe5; text-shadow: 0 2px 12px #000; }
-.banner-sub { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; color: var(--amber); margin-top: 4px; }
+.banner-title { font-size: 36px; font-weight: 800; letter-spacing: 6px; color: #f2efe5; text-shadow: 0 2px 16px #000, 0 0 40px rgba(217,165,72,.15); }
+.banner-sub { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; color: var(--amber); margin-top: 4px; text-shadow: 0 1px 8px #000; }
 .prompt { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); font-size: 11px; letter-spacing: 1.4px; color: #f0efe6; background: rgba(8,10,11,.65); padding: 6px 12px; border: 1px solid var(--line); }
 .fps-tag { position: absolute; top: 18px; left: 50%; transform: translateX(180px); font-size: 10px; color: var(--green); }
 
