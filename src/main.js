@@ -107,14 +107,17 @@ class Game extends Emitter {
   }
 
   buildContext() {
+    const game = this;
     return {
       world: this.world, player: this.player, profile: this.profile,
       settings: this.settings, audio: this.audio, fx: this.fx, combat: this.combat,
       camera: this.camera, rig: this.rig, viewmodel: this.viewmodel,
+      // Live getter: the mode controller keeps this object for the whole match
+      get time() { return game.time; },
       notify: (t, s = '', d = 2.4) => this.hud.banner(t, s, d),
       onHit: (headshot, kills) => { this.hud.hitmarker(headshot); this.settings.emit('hitmarker', headshot, kills); },
       onShot: () => {},
-      onWeaponChange: () => this.refreshWeapon(),
+      onWeaponChange: () => this.equipCurrentWeapon(),
       onMatchEnd: (r) => this.finishMatch(r),
       spawnZombie: (type) => this.spawnZombie(type),
       spawnEnemies: (n) => this.spawnTeam('enemy', n),
@@ -183,9 +186,15 @@ class Game extends Emitter {
     this.settings.dirtyGraphics = false;
   }
 
+  /** Full reset to the selected loadout (ammo, HP, gear) and re-equip the viewmodel. */
   async refreshWeapon() {
     if (!this.player) return;
     this.player.resetLoadout();
+    await this.equipCurrentWeapon();
+  }
+  /** Re-equip only the viewmodel for the currently selected slot (no loadout reset). */
+  async equipCurrentWeapon() {
+    if (!this.player) return;
     await this.viewmodel.setWeapon(this.player.weaponId, this.player.attachments, this.profile.loadout.perks);
   }
 
@@ -307,9 +316,11 @@ class Game extends Emitter {
     this.player.deadT = 0;
     this.player.damageFlash = 0;
     this.player.lastDamageT = this.time;
-    this.player.resetLoadout();
     this.rig.reset(x, 0, z, this.rig.yaw);
-    this.refreshWeapon();
+    this.refreshWeapon().then(() => {
+      // Gun Game keeps the player's ladder tier across respawns
+      if (this.modeController.mode === 'gungame' && !this.modeController.ended) this.modeController.equipLadderWeapon();
+    });
   }
 
   /** Handle discrete input & continuous movement (called per shutter substep) */
@@ -429,7 +440,8 @@ class Game extends Emitter {
   }
 
   updateActorModels(dt) {
-    for (const a of this.actors) {
+    // Iterate over a snapshot: dead actors are spliced out below
+    for (const a of [...this.actors]) {
       if (!a.model) continue;
       a.model.position.copy(a.pos);
       a.model.rotation.y = a.yaw;

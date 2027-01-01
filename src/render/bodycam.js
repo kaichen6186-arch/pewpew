@@ -469,11 +469,13 @@ export class Bodycam {
     this.draw(this.lensMat, this.lensTarget);
 
     // 2. Exposure meter (32x18 log-luminance readback — tiny, synchronous)
-    if (s.get('exposureMode') === 'auto') {
+    // Readback forces a GPU sync, so sample every other frame; the meter is smoothed anyway.
+    this.meterFrame = (this.meterFrame || 0) + 1;
+    if (s.get('exposureMode') === 'auto' && this.meterFrame % 2 === 0) {
       this.meterMat.uniforms.tSrc.value = this.lensTarget.texture;
       this.draw(this.meterMat, this.meterTarget);
       r.readRenderTargetPixels(this.meterTarget, 0, 0, this.meterW, this.meterH, this.meterBuffer);
-      this.updateMeter(dt);
+      this.updateMeter(dt * 2);
     }
 
     // 3. Bloom pyramid

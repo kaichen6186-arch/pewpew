@@ -84,7 +84,6 @@ export class Combat extends Emitter {
     const pitchKick = stats.recoil * (player.aiming ? 0.72 : 1.0) * (player.crouching ? 0.8 : 1);
     rig.addRecoil(pitchKick, rand(-stats.recoilH, stats.recoilH));
     rig.addShake(pitchKick * 3.5);
-    player.recoilSpread = Math.min(0.035, player.recoilSpread + stats.recoil * 0.22);
     ctx.onShot?.();
     return true;
   }
@@ -139,7 +138,10 @@ export class Combat extends Emitter {
             wall.point[1] + dir.y * (thickness + 0.05),
             wall.point[2] + dir.z * (thickness + 0.05),
           );
-          return this.traceBullet(o2, dir, maxDist - wall.dist - thickness, team, penetration * 0.5, damage * 0.6, sourcePos);
+          const sub = this.traceBullet(o2, dir, maxDist - wall.dist - thickness, team, penetration * 0.5, damage * 0.6, sourcePos);
+          // Distances from the recursive call are measured from o2; rebase them onto the shooter's origin
+          const offset = wall.dist + thickness + 0.05;
+          return { ...sub, dist: sub.dist + offset };
         }
       }
       return { hit: false, dist: wall.dist, point: wall.point };
@@ -201,7 +203,9 @@ export class Combat extends Emitter {
   /** Enemy/ally bot firing (inaccuracy scales with distance & difficulty) */
   fireNPC(bot, from, aim, spread, damageMult = 1) {
     const dir = new THREE.Vector3(aim[0] - from[0], aim[1] - from[1], aim[2] - from[2]).normalize();
-    const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+    const right = new THREE.Vector3(-dir.z, 0, dir.x);
+    if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
+    right.normalize();
     const up = new THREE.Vector3().crossVectors(right, dir).normalize();
     const d = dir.clone().addScaledVector(right, rand(-spread, spread)).addScaledVector(up, rand(-spread, spread)).normalize();
     const res = this.traceBullet(new THREE.Vector3(...from), d, 65, bot.team, bot.stats.penetration, bot.stats.damage * damageMult, from);

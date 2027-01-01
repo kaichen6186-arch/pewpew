@@ -94,6 +94,8 @@ export class Viewmodel {
   }
 
   async setWeapon(weaponId, attachments = {}, perks = []) {
+    // Generation token: overlapping swaps (e.g. Gun Game ladder kills) must not stack models
+    const gen = this.swapGen = (this.swapGen || 0) + 1;
     this.weaponId = weaponId;
     this.stats = resolveWeaponStats(weaponId, attachments, perks);
     this.attachments = attachments;
@@ -113,8 +115,15 @@ export class Viewmodel {
     this.scale = realLen / 0.981;
     this.weaponClass = w.class;
 
+    let holder = null;
     try {
-      const holder = (await loadWeaponModel(w.model)).clone(true);
+      holder = (await loadWeaponModel(w.model)).clone(true);
+    } catch (e) {
+      console.warn('Weapon model failed', w.model, e);
+    }
+    if (gen !== this.swapGen) return; // a newer swap has taken over; drop this one
+    try {
+      if (!holder) throw new Error('no model');
       // Model muzzle is +Z; rotate 180° so muzzle points -Z (camera forward)
       holder.rotation.y = Math.PI;
       holder.scale.setScalar(this.scale);
