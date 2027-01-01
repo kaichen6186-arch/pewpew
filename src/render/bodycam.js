@@ -168,16 +168,6 @@ float hash(vec2 p) {
 
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
-// ACES-like tonemapping for more filmic response
-vec3 aces(vec3 x) {
-  const float a = 2.51;
-  const float b = 0.03;
-  const float c2 = 2.43;
-  const float d = 0.59;
-  const float e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c2 * x + d) + e), 0.0, 1.0);
-}
-
 void main() {
   vec2 q = vUv * 2.0 - 1.0;
   float r = length(q * uAspect);
@@ -200,13 +190,15 @@ void main() {
   float glowLuma = luma(glow);
   c += vec3(0.95, 0.88, 0.75) * glowLuma * 0.08 * uBloom;
 
-  // Exposure + realistic optical vignette (cos^4 falloff)
+  // Exposure + optical vignette
   c *= uExposure;
-  float vignette = 1.0 / pow(1.0 + 0.48 * r * r, 2.0);
-  c *= vignette;
+  c *= 1.0 / pow(1.0 + 0.42 * r * r, 2.0);
 
-  // Filmic tonemapping (ACES approximation) before final grade
-  c = aces(c * 1.1);
+  // Small sensor hard clip with short log roll-off
+  vec3 t = max(c - 0.55, vec3(0.0));
+  vec3 rolled = 0.55 + min(t, vec3(0.25)) + 0.2 * log(1.0 + max(t - 0.25, vec3(0.0)) / 0.2);
+  c = mix(c, rolled, step(0.55, c));
+  c = clamp(c, 0.0, 1.0);
 
   // Small-sensor veiling glare / starburst around the sun or strong lights
   // Real bodycams show prominent lens flare from strong light sources
@@ -487,8 +479,7 @@ export class Bodycam {
     // 3. Bloom pyramid
     const levels = this.bloomDown.length;
     this.bloomDown0Mat.uniforms.tSrc.value = this.lensTarget.texture;
-    // Lower knee = more highlight blooming (bodycams clip bright sources easily)
-    this.bloomDown0Mat.uniforms.uKnee.value = 0.85 / Math.max(0.02, this.exposure);
+    this.bloomDown0Mat.uniforms.uKnee.value = 1.1 / Math.max(0.02, this.exposure);
     this.bloomDown0Mat.uniforms.uTexel.value.set(1 / this.width, 1 / this.height);
     this.draw(this.bloomDown0Mat, this.bloomDown[0]);
     for (let i = 1; i < levels; i++) {
@@ -552,8 +543,7 @@ export class Bodycam {
       if (top * want > 1.5) want = Math.min(want, 1.5 / top);
     }
     this.wantExposure = want;
-    // Real bodycams react slowly to brightness changes (hunting for exposure)
-    const rate = want < this.exposure ? 4.2 : 1.2;
+    const rate = want < this.exposure ? 5.5 : 1.6;
     this.exposure *= Math.pow(want / Math.max(this.exposure, 0.001), 1 - Math.exp(-dt * rate));
     this.exposure = Math.min(ceiling, Math.max(0.02, this.exposure));
   }

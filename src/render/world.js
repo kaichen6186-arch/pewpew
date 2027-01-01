@@ -434,10 +434,10 @@ export class World {
     this.skyDome = dome;
     this.envRT = pmrem.fromScene(envScene, 0.04);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.72;
+    this.scene.environmentIntensity = 0.65;
     pmrem.dispose();
 
-    this.sun = new THREE.DirectionalLight(0xffe8c0, 5.2);
+    this.sun = new THREE.DirectionalLight(0xffc888, 6.1);
     this.sun.position.set(34, 24, -26);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -449,7 +449,7 @@ export class World {
     this.group.add(this.sun);
     this.group.add(this.sun.target);
 
-    this.hemi = new THREE.HemisphereLight(0x7ab0e8, 0x856840, 0.48);
+    this.hemi = new THREE.HemisphereLight(0x6fa6f0, 0x7a5b3c, 0.44);
     this.group.add(this.hemi);
 
     // Flashlight & bounce
@@ -466,8 +466,8 @@ export class World {
       this.group.add(bl);
       this.bounceLights.push(bl);
     }
-    // Heavier fog for more atmospheric depth — bodycams show haze in industrial areas
-    this.scene.fog = new THREE.FogExp2(0x8a9baa, 0.0055);
+    // Atmospheric fog for industrial depth
+    this.scene.fog = new THREE.FogExp2(0x96a3ac, 0.004);
     this.buildDust();
     this.buildRain();
   }
