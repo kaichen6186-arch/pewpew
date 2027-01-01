@@ -3,3 +3,5 @@ dist/
 .cache/
 .arena/
 *.log
+__pycache__/
+*.pyc
