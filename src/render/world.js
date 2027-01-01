@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PhysicsWorld } from '../core/physics.js';
 import { canvasTexture, mulberry32, rand, clamp } from '../core/utils.js';
 
-const TEX_ROOT = '/assets/textures';
+const TEX_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/textures`;
 
 const SURFACE_SETS = {
   concrete: 'Concrete047A', concrete2: 'Concrete048', concrete3: 'Concrete034',

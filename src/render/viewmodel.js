@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { WEAPONS, resolveWeaponStats } from '../game/weapons.js';
 import { clamp, damp, lerp, rand, canvasTexture } from '../core/utils.js';
 
-const MODEL_ROOT = '/assets/weapons';
+const MODEL_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/weapons`;
 const loader = new GLTFLoader();
 const modelCache = new Map();
 
